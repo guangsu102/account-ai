@@ -1,0 +1,131 @@
+name: tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  backend-unit-tests:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+          if (Test-Path requirements-worker.txt) { pip install -r requirements-worker.txt }
+          pip install pytest
+
+      - name: Detect affected test targets
+        id: changes
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            git fetch origin ${{ github.base_ref }} --depth=1 | Out-Null
+            $diffRange = "origin/${{ github.base_ref }}...HEAD"
+          } elseif ('${{ github.event.before }}' -and '${{ github.event.before }}' -ne '0000000000000000000000000000000000000000') {
+            $diffRange = "${{ github.event.before }}...${{ github.sha }}"
+          } else {
+            $diffRange = "HEAD~1...HEAD"
+          }
+
+          $changedFiles = @(git diff --name-only $diffRange)
+          $runUnit = $false
+          $runIntegration = $false
+          $runContracts = $false
+          $runSnapshotUpdate = $false
+          $unitTargets = New-Object System.Collections.Generic.HashSet[string]
+
+          foreach ($file in $changedFiles) {
+            if ($file -match '^frontend/') {
+              $runUnit = $true
+              $runContracts = $true
+              [void]$unitTargets.Add('tests/unit/test_route_registry.py')
+            }
+            elseif ($file -match '^master/api/') {
+              $runUnit = $true
+              $runIntegration = $true
+              $runContracts = $true
+              $runSnapshotUpdate = $true
+              [void]$unitTargets.Add('tests/unit/test_route_registry.py')
+            }
+            elseif ($file -match '^master/(core|models|services|protocol|main\.py|scripts/)') {
+              $runUnit = $true
+              $runIntegration = $true
+              [void]$unitTargets.Add('tests/unit')
+            }
+            elseif ($file -match '^worker/') {
+              $runUnit = $true
+              $runIntegration = $true
+              [void]$unitTargets.Add('tests/unit')
+            }
+            elseif ($file -match '^tests/') {
+              $runUnit = $true
+              $runIntegration = $true
+              $runContracts = $true
+              [void]$unitTargets.Add('tests/unit')
+            }
+            elseif ($file -match '^docs/') {
+              $runContracts = $true
+            }
+            else {
+              $runUnit = $true
+              $runIntegration = $true
+              $runContracts = $true
+              [void]$unitTargets.Add('tests/unit')
+            }
+          }
+
+          if (-not $changedFiles.Count) {
+            $runUnit = $true
+            $runIntegration = $true
+            $runContracts = $true
+            [void]$unitTargets.Add('tests/unit')
+          }
+
+          if ($unitTargets.Count -eq 0 -and $runUnit) {
+            [void]$unitTargets.Add('tests/unit')
+          }
+
+          "unit=$runUnit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "integration=$runIntegration" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "contracts=$runContracts" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "snapshot_update=$runSnapshotUpdate" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "unit_targets=$($unitTargets -join ',')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Update route snapshot when backend API changes
+        if: steps.changes.outputs.snapshot_update == 'true'
+        run: python scripts/update_route_contract_snapshot.py
+
+      - name: Run targeted unit tests
+        if: steps.changes.outputs.unit == 'true'
+        run: |
+          if ('${{ steps.changes.outputs.unit_targets }}' -eq '') {
+            pytest tests/unit -q
+          } else {
+            $targets = '${{ steps.changes.outputs.unit_targets }}'.Split(',')
+            pytest @targets -q
+          }
+
+      - name: Run contract tests only
+        if: steps.changes.outputs.contracts == 'true' && steps.changes.outputs.unit == 'false'
+        run: pytest tests/unit/test_route_registry.py -q
+
+      - name: Run integration tests smoke
+        if: steps.changes.outputs.integration == 'true'
+        env:
+          RUN_INTEGRATION_TESTS: '0'
+        run: pytest tests/integration -q

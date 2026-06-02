@@ -1,0 +1,12 @@
+# ==========================================
+# Worker Node Dependencies (执行节点专用)
+# ==========================================
+# 注意：此文件仅在 Docker 镜像构建时使用
+# 主项目依赖请使用根目录的 requirements.txt
+
+playwright==1.42.0
+httpx==0.27.0
+imap-tools==1.6.0
+pydantic-settings==2.2.1
+loguru==0.7.2
+tenacity==8.2.3

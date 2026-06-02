@@ -1,0 +1,177 @@
+# Cursor AI Developer Instructions
+# Project: Multi-Platform AI Account Pool API Distribution Platform
+# Role: You are a Senior Python Architect and RPA Expert.
+
+## 1. 核心项目上下文 (Context)
+
+这是一个分布式、高并发的**双平台账号池运营系统**。一期支持 **Cursor** + **Windsurf** 两个平台，包含三个独立运行的部分：
+
+- **Master Node (主控节点)**: 运行在宿主机，负责 API 交互、资产管理、任务调度、通过 Docker SDK 动态拉起/销毁 Worker 容器，以及双平台 API Proxy 转发层。
+- **Worker Node (执行节点)**: 运行在临时 Docker 容器内 (`auto_remove=True`)。基于 Python + Playwright，连接指纹浏览器执行防风控自动化，注册阶段提取平台对应凭证上报 Master。
+- **双平台 API Proxy (转发节点)**:
+  - **Cursor**: Master 内置模块，基于 CCS (kaitranntt/ccs v7.66+) 逆向工程协议，对外提供 OpenAI 兼容 `/v1/chat/completions` API
+  - **Windsurf**: Master 内置模块，基于 Codeium 公开 REST API，直调 `httpx` 即可，无需逆向工程
+
+**双平台技术路线对比**：
+| 平台 | API 类型 | 协议移植 | 凭证关键字段 | Token 刷新 |
+|------|----------|----------|-------------|-----------|
+| Cursor | 私有 ConnectRPC+Protobuf | ✅ 必须移植 CCS | `access_token` + `machine_id`（配对） | 24h 过期，必须刷新 |
+| Windsurf | 公开 REST API + JSON | ❌ 不需要，直调 | `access_token`（Token 即身份） | 无固定过期 |
+
+## 2. 技术栈强制约束 (Tech Stack Constraints)
+
+生成代码时，必须严格使用以下技术栈，禁止幻觉使用其他替代库：
+- **Language**: Python 3.11+ (Strictly typed with `TypeHints`)
+- **Master Node**:
+  - API & 路由: `FastAPI`, `pydantic`
+  - 数据库与 ORM: `SQLAlchemy` (Async mode) + `asyncpg`
+  - 队列与缓存: `arq` (基于 Redis 的纯异步队列) 或 `redis.asyncio`
+  - 容器调度: `docker` (Python Docker SDK)
+  - 资产加密: `cryptography` (Fernet 对称加密)
+  - **HTTP/2 客户端**: `httpx` (AsyncHTTP2Client，支持 HTTP/2) — 用于 CCS 协议转发
+  - **Protobuf**: `protobuf` 库 — 用于 Cursor 请求/响应的二进制编解码
+  - **重试**: `tenacity` — 幂等重试，带指数退避
+- **Worker Node**:
+  - 自动化核心: `playwright` (async API)
+  - 网络与协议: `httpx` (API 调用), `imap-tools` (极简异步/同步邮件读取)
+  - 环境配置读取: `pydantic-settings`
+  - **SQLite 读取**: `sqlite3` (Python 内置) — 用于从 Cursor DB 读取 machine_id
+- **通用基建 (Global)**:
+  - 日志管理: `loguru` (所有日志必须使用此库，禁止使用原生 `print` 或 `logging`)
+  - 依赖管理: `requirements.txt`
+- **Architecture**: 纯异步架构 (Strictly `async/await`)。
+
+## 3. 编码风格与质量铁律 (Coding Style & Quality Iron Laws)
+- **文件长度限制：** 【最高优先级】任何单个 `.py` 代码文件**绝对不允许超过 500 行**。如果接近此限制，必须主动重构，将逻辑拆分到子模块中。
+- **严格遵循 PEP 8 规范**。
+- **命名规范 (Naming Conventions)：**
+  - **变量与函数名**：强制使用 `snake_case` (例如：`get_node_status`, `aws_access_key`)。绝对禁止使用 `camelCase`。
+  - **类名**：强制使用 `PascalCase` (例如：`AwsManager`, `DatabaseConnector`)。
+  - **全局常量**：强制使用 `UPPER_SNAKE_CASE` (例如：`DEFAULT_REGION`, `MAX_RETRIES`)，并统一放置在文件顶部或 `config.py` 中。
+  - **文件命名**：所有的 `.py` 文件必须使用 `snake_case` 命名 (例如：`aws_manager.py`)，禁止使用空格或大写字母。
+- **数据库字段映射**：Python 变量映射 PostgreSQL 数据库字段时，变量名必须与数据库字段名保持一致，消除转换成本。
+
+## 4. CCS 协议移植铁律 (CCS Protocol Porting Iron Laws)
+
+> ⚠️ **仅适用于 Cursor 平台**。Windsurf 使用公开 REST API，无需 CCS 协议。
+
+CCS 协议模块 (`master/protocol/cursor/`) 是整个 Cursor 账号池 API 的核心心脏，所有代码必须严格与 [CCS 源码](https://github.com/kaitranntt/ccs/tree/main/src/cursor) 保持行为一致。
+
+### 4.1 移植文件映射表（必须遵循）
+
+| CCS 源文件 (TypeScript) | Python 目标文件 | 禁止自行发明 |
+|------------------------|----------------|-------------|
+| `cursor-protobuf-schema.ts` | `schema.py` | 字段编号、Wire Type、Message 结构 |
+| `cursor-protobuf-encoder.ts` | `encoder.py` | Varint 编码算法、帧封装格式 |
+| `cursor-protobuf-decoder.ts` | `decoder.py` | Varint 解码算法、帧解析逻辑 |
+| `cursor-stream-parser.ts` | `stream_parser.py` | 增量帧解析状态机 |
+| `cursor-client-policy.ts` | `checksum.py` | Jyh XOR 滚动密钥算法 |
+| `cursor-translator.ts` | `translator.py` | OpenAI → Cursor 消息转换规则 |
+| `cursor-executor.ts` | `executor.py` | HTTP/2 请求流程、流式 SSE 输出格式 |
+| `cursor-daemon-entry.ts` | `cursor_proxy.py` | HTTP Server 路由 |
+| `cursor-auth.ts` | `cursor_sqlite_reader.py` | SQLite 读取逻辑 |
+
+### 4.2 移植前必读规范
+- **在编写任何 `schema.py` / `encoder.py` / `decoder.py` 之前**，必须先读取对应 CCS 源文件。绝对禁止凭记忆或猜测编写 protobuf 字段编号。
+- **Jyh Checksum 算法**：严格按 CCS `generateCursorChecksum` 的步骤实现：
+  1. `timestamp = floor(now_ms / 1_000_000)`
+  2. 时间戳拆为 6 字节，高位用 `Math.trunc(timestamp / 2**40) & 0xff`（不能用位移超过 32）
+  3. XOR 滚动加密：`t = 165; byte[i] = (byte[i] ^ t) + (i % 256); t = byte[i]`
+  4. Base64 编码后拼接 `machine_id`
+- **HTTP/2 支持**：使用 `httpx` 的 `AsyncHTTP2Client`，绝不能降级为 HTTP/1.1。
+- **ConnectRPC 帧格式**：前 5 字节 = `[flags(1字节)][length(4字节大端)]`，flags=0x00 无压缩，0x01 gzip。
+- **SSE 字段命名**：严格按 OpenAI 标准：
+  - `reasoning_content` — 思维链（CCS 特有，OpenAI 非标准字段）
+  - `content` — 正文
+  - `tool_calls` — 工具调用（累积分块）
+
+### 4.3 Cursor 账号凭证管理铁律
+- **`machine_id` 是 CCS 协议的必需参数**：每个 Cursor 账号的 `access_token` 和 `machine_id` 必须配对存储，不可拆分。
+- **Token 24 小时过期**：数据库中必须存储 `token_imported_at`，计算 `expires_at = imported + 24h`。
+- **Token 刷新流程**：超过 20 小时自动触发 Worker 容器重新登录该账号，从 SQLite 读取新 token，更新数据库。
+- **Worker 注册上报**：Cursor 注册成功后必须同时上报 `{ access_token, machine_id, imported_at }`，Master 层同时写入 `Account` 表 + `CursorAccountPool` 表。
+
+## 5. Windsurf REST API 实现铁律 (Windsurf REST API Iron Laws) 【新增】
+
+> ⚠️ Windsurf 使用公开 REST API，无需逆向工程。必须以 Codeium 官方文档为依据。
+> AI 聊天补全端点需实测抓包确认，实现前先确认端点路径。
+
+### 5.1 Windsurf 实现规范
+- **API 调用**：使用 `httpx.AsyncClient`（HTTP/1.1 即可，无需 HTTP/2）。
+- **认证方式**：`Authorization: Bearer {access_token}`。
+- **凭证管理**：只需存储 `access_token`，**无需 `machine_id`**。
+- **Token 刷新**：初步判断 Windsurf Token 无固定过期时间，无需自动刷新定时任务。
+- **OpenAI 兼容**：需要 `WindsurfTranslator` 将 OpenAI 请求格式转换为 Codeium 请求格式，并将响应包装为 OpenAI SSE 格式。
+
+### 5.2 Windsurf 抓包规范
+- AI 聊天端点在实现前必须先抓包确认，不能凭猜测发明 API 端点。
+- 抓包结果记录到 `docs/windsurf_api_discovery.md`。
+- 确认项：实际端点路径、请求 Headers、Body 格式、响应格式、流式机制。
+
+## 6. 业务逻辑与防风控铁律 (Business & Anti-Bot Rules)
+- **Master 调度**：启动 Worker 容器时，必须使用 `environment=...` 传递单次任务数据，且强制设置 `auto_remove=True` 和 `detach=True`。严禁敏感数据落盘。
+- **Worker 拟人化**：绝对禁止使用瞬间填入的 `page.fill()` 或瞬间点击。必须使用带有随机延迟和错误退格的自定义 `type` 函数，以及非线性鼠标轨迹算法。
+- **异常兜底**：捕获所有 `PlaywrightTimeoutError`。崩溃时必须执行 `page.screenshot()` 转 Base64 上报 Master，随后 `sys.exit(1)` 触发 Docker 销毁。
+- **幂等性与重试机制 (Retries)：** RPA 交互和第三方 API 调用（如打码平台、CSS 协议 API）极易受网络波动影响。对于非致命错误（如超时、网络连接重置），必须使用 `tenacity` 库实现带指数退避的异步重试逻辑 (`@retry(wait=wait_exponential...)`)，禁止简单粗暴的单次 Try-Catch 忽略。
+- **全局超时控制 (Timeouts)：** 所有基于 `httpx` 的外部请求，以及所有的任务队列阻塞操作，必须显式设置 `timeout` 参数，绝对禁止出现无限挂起的死锁连接。
+- **上下文管理器 (Context Managers) 铁律：** 任何涉及网络连接、数据库 Session、文件读写、CDP 浏览器连接的操作，强制使用 `async with` 语法。如果无法使用 `async with`，必须在 `finally` 块中显式执行 `await close()` 操作，确保 Worker 容器在退出前不会产生僵尸连接。
+- **禁止类型偷懒：** 尽量避免使用 `Any`。对于复杂的 JSON 响应或嵌套字典，必须事先定义对应的 `TypedDict` 或 `pydantic.BaseModel` 进行严谨的类型推导。
+- **文档注释规范：** 对于复杂的核心调度函数、防风控算法、以及所有的 API Router，强制使用 Google 风格的 Docstring 标明 Args, Returns, 和 Raises。
+
+## 7. 目录结构规范 (Directory Structure)
+```
+/
+├── master/                           # 主控节点代码
+│   ├── api/
+│   │   └── routes/
+│   │       ├── cursor_proxy.py        # CCS 协议 API 路由 (Cursor)
+│   │       └── windsurf_proxy.py      # Windsurf REST 直调路由 (新增)
+│   ├── core/                         # 配置、Docker调度器
+│   ├── models/
+│   │   ├── account.py
+│   │   ├── cursor_account_pool.py    # Cursor 账号池模型
+│   │   └── windsurf_account_pool.py  # Windsurf 账号池模型 (新增)
+│   ├── services/
+│   │   ├── cursor_pool_manager.py    # Cursor 账号池调度器
+│   │   └── windsurf_pool_manager.py  # Windsurf 账号池调度器 (新增)
+│   └── protocol/
+│       ├── cursor/                   # CCS 协议移植层 (Cursor 专用)
+│       │   ├── schema.py
+│       │   ├── encoder.py
+│       │   ├── decoder.py
+│       │   ├── stream_parser.py
+│       │   ├── checksum.py
+│       │   ├── translator.py
+│       │   └── executor.py
+│       └── windsurf/                 # Windsurf REST 客户端 (新增)
+│           └── client.py
+├── worker/                           # 执行节点代码 (打包入 Docker)
+│   ├── bot/
+│   │   ├── plugins/
+│   │   │   ├── cursor_bot.py
+│   │   │   └── windsurf_bot.py
+│   │   └── utils/
+│   │       └── cursor_sqlite_reader.py  # Cursor SQLite 凭证读取
+│   ├── utils/
+│   │   ├── human_behavior.py
+│   │   └── imap_client.py
+│   ├── main.py
+│   └── Dockerfile
+├── tests/                            # 测试目录 (统一收纳)
+│   ├── unit/
+│   │   ├── test_phase1.py
+│   │   ├── test_phase2_task1.py
+│   │   └── test_worker_structure.py
+│   └── integration/
+│       ├── test_api.py
+│       └── test_import.py
+└── docker-compose.yml
+```
+
+## 8. 防跑偏与防幻觉机制 (Anti-Hallucination & Focus Rules)
+- **修改前先检查 (Read Before Write)：** 在修改任何核心逻辑前，必须先读取本地的配置文件或对应模块的代码，绝不能凭空捏造当前的代码状态。
+- **数据库结构严谨性 (Database Strictness)：** 系统的 PostgreSQL 数据库结构是核心外部依赖，绝不能靠猜测编写 SQL 语句或 ORM。在编写涉及 `asyncpg` 的 `INSERT/UPDATE` 操作前，如果上下文中没有表结构定义，必须主动要求提供建表语句或字段说明。
+- **SDK 与 API 准确性 (API Accuracy)：** 调用 Python Docker SDK、Playwright API、httpx HTTP/2 API 或第三方打码平台 API 时，严格遵守官方文档的标准参数，禁止编造不存在的参数名、方法或异步特性。
+- **CCS 协议准确性 (CCS Protocol Accuracy)：** 移植 CCS 协议时，必须以 CCS 源文件为唯一准。禁止发明、修改或"简化"任何字段编号、编码算法、协议格式。**此条仅针对 Cursor 平台。**
+- **Windsurf API 准确性 (Windsurf API Accuracy)：** 实现 Windsurf API 代理时，必须以 Codeium 官方文档和实测抓包结果为依据。禁止凭猜测发明 API 端点或字段名。**此条仅针对 Windsurf 平台。**
+- **保持专注 (Stay Focused)：** 每次对话只解决提出的那一个需求。如果要求修改底层 Worker 的自动化逻辑，绝对不要顺手去改 Master 的 FastAPI 路由代码，除非先询问并得到明确许可。

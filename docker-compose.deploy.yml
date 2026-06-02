@@ -1,0 +1,145 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cursor_account_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: cursor_account
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8"
+    volumes:
+      - cursor_account_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cursor_account_net
+
+  redis:
+    image: redis:7-alpine
+    container_name: cursor_account_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    volumes:
+      - cursor_account_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cursor_account_net
+
+  master:
+    image: cursor-account-master:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cursor_account_master
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USERNAME: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: cursor_account
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+      DOCKER_ENABLED: "true"
+      DOCKER_DAEMON_ENABLED: "true"
+      DOCKER_WORKER_IMAGE: cursor-account-rpa-worker:latest
+      DOCKER_NETWORK: cursor_account_net
+      API_HOST: cursor_account_master
+      API_PORT: "8000"
+      CORS_ORIGINS: "http://188.166.213.41,https://188.166.213.41"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      cursor_account_net:
+        aliases:
+          - cursor_account_master
+      shadowfleet_net:
+        aliases:
+          - cursor_account_master
+
+  arq_worker:
+    image: cursor-account-arq-worker:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: cursor_account_arq_worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USERNAME: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: cursor_account
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+      DOCKER_ENABLED: "true"
+      DOCKER_DAEMON_ENABLED: "true"
+      DOCKER_WORKER_IMAGE: cursor-account-rpa-worker:latest
+      DOCKER_NETWORK: cursor_account_net
+      API_HOST: cursor_account_master
+      API_PORT: "8000"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      master:
+        condition: service_started
+    networks:
+      - cursor_account_net
+
+  rpa_worker_image:
+    image: cursor-account-rpa-worker:latest
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    profiles:
+      - build-only
+
+  frontend:
+    image: cursor-account-frontend:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: cursor_account_frontend
+    restart: unless-stopped
+    depends_on:
+      - master
+    networks:
+      cursor_account_net:
+      shadowfleet_net:
+        aliases:
+          - cursor_account_frontend
+
+volumes:
+  cursor_account_postgres_data:
+  cursor_account_redis_data:
+
+networks:
+  cursor_account_net:
+    name: cursor_account_net
+    driver: bridge
+  shadowfleet_net:
+    external: true
+    name: shadowfleet_shadowfleet-net

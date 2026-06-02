@@ -1,0 +1,138 @@
+services:
+  # ==========================================
+  # PostgreSQL 数据库服务
+  # ==========================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: cursor_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: cursor_account
+      POSTGRES_INITDB_ARGS: "--encoding=UTF-8"
+    ports:
+      - "15432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cursor_net
+
+  # ==========================================
+  # Redis 缓存与消息队列服务
+  # ==========================================
+  redis:
+    image: redis:7-alpine
+    container_name: cursor_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    ports:
+      - "16379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cursor_net
+
+  # ==========================================
+  # FastAPI Master 服务
+  # ==========================================
+  master:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cursor_master
+    restart: unless-stopped
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USERNAME: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: cursor_account
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+      DOCKER_ENABLED: "false"
+      DOCKER_DAEMON_ENABLED: "false"
+      DOCKER_WORKER_IMAGE: cursor-account-worker:latest
+      DOCKER_NETWORK: cursor_net
+      DOCKER_MEMORY_LIMIT: 2g
+      DOCKER_CPU_LIMIT: "1.0"
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+      API_KEY: changeme
+      CAPTCHA_PROVIDER: 2captcha
+      CAPTCHA_API_KEY: ""
+      CARD_CREDENTIAL_URL: ""
+    ports:
+      - "8000:8000"
+    volumes: []
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - cursor_net
+
+  # ==========================================
+  # Arq Worker 服务（独立进程消费 Redis 队列）
+  # ==========================================
+  arq_worker:
+    image: cursor-account-worker:latest
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    container_name: cursor_arq_worker
+    restart: unless-stopped
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_USERNAME: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: cursor_account
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DB: 0
+      DOCKER_ENABLED: "false"
+      DOCKER_WORKER_IMAGE: cursor-account-worker:latest
+      DOCKER_NETWORK: cursor_net
+      DOCKER_MEMORY_LIMIT: 2g
+      DOCKER_CPU_LIMIT: "1.0"
+      CAPTCHA_PROVIDER: 2captcha
+      CAPTCHA_API_KEY: ""
+      API_HOST: master
+      API_PORT: "8000"
+      API_KEY: changeme
+      MAX_CONCURRENT_WORKERS: "10"
+      TASK_TIMEOUT: "600"
+    volumes: []
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      master:
+        condition: service_started
+    networks:
+      - cursor_net
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+
+networks:
+  cursor_net:
+    driver: bridge
+    name: cursor_net

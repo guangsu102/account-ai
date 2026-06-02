@@ -1,0 +1,62 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Node / frontend
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+# Build / packaging
+dist/
+build/
+*.tar
+*.tar.gz
+*.zip
+
+# IDE / editor
+.vscode/
+.idea/
+
+# OS files
+Thumbs.db
+.DS_Store
+
+# Local env / secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+!**/.env.example
+!**/.env.*.example
+
+# Local Codex / deployment state
+.codex-*/
+.codex-*
+
+# Logs and captures
+*.log
+*.flow
+capture_*.md
+docs/windsurf_cdp_capture.md
+*.pcap
+*.pcapng
+
+# Local databases / runtime data
+*.db
+*.sqlite
+*.sqlite3
